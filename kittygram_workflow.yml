@@ -1,0 +1,119 @@
+name: Kittygram CI/CD
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kittygram-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: kittygram
+          POSTGRES_USER: kittygram
+          POSTGRES_PASSWORD: ci-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U kittygram -d kittygram"
+          --health-interval 5s --health-timeout 5s --health-retries 15
+    env:
+      POSTGRES_DB: kittygram
+      POSTGRES_USER: kittygram
+      POSTGRES_PASSWORD: ci-only
+      SECRET_KEY: ephemeral-test-only
+      DB_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check backend
+      - run: python backend/manage.py makemigrations --check --dry-run
+      - run: python manage.py test
+        working-directory: backend
+      - run: cmp .github/workflows/main.yml kittygram_workflow.yml
+      - run: cp .env.example .env && docker compose config -q && docker compose -f docker-compose.production.yml config -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test -- --watchAll=false --runInBand
+
+  images:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.publish.outputs.done }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start Kittygram
+        run: |
+          cp .env.example .env
+          docker compose build
+          docker compose up -d
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 2 http://localhost:9000/ > /tmp/home
+          grep -qi 'kittygram' /tmp/home
+          curl -fsS http://localhost:9000/static/admin/css/base.css -o /dev/null
+          curl -fsS http://localhost:9000/admin/login/ -o /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:9000/api/cats/)" = 401
+      - if: failure()
+        run: docker compose logs --tail 60
+      - name: Publish tested images to Docker Hub
+        id: publish
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+        run: |
+          if [ -z "$DOCKER_USERNAME" ] || [ -z "$DOCKER_PASSWORD" ]; then
+            echo "::warning::Set Docker Hub credentials to publish images"
+            exit 0
+          fi
+          echo "$DOCKER_PASSWORD" | docker login -u "$DOCKER_USERNAME" --password-stdin
+          for service in backend frontend gateway; do
+            image="$DOCKER_USERNAME/kittygram_$service"
+            id=$(docker compose images -q "$service" | head -1)
+            docker tag "$id" "$image:$GITHUB_SHA"
+            docker tag "$id" "$image:latest"
+            docker push "$image:$GITHUB_SHA"
+            docker push "$image:latest"
+          done
+          echo "done=true" >> "$GITHUB_OUTPUT"
+      - if: always()
+        run: docker compose down -v
+
+  telegram:
+    needs: images
+    if: needs.images.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify the owner
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_TO }}
+        run: |
+          curl -fsS --output /dev/null "https://api.telegram.org/bot$TOKEN/sendMessage" \
+            --data-urlencode "chat_id=$CHAT" \
+            --data-urlencode "text=Kittygram: тесты пройдены, три образа опубликованы. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
