@@ -42,7 +42,7 @@ services:
       - static:/static
 
   gateway:
-    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/kittygram_nginx:latest
+    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/kittygram_gateway:latest
     depends_on:
       frontend:
         condition: service_completed_successfully

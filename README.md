@@ -16,6 +16,7 @@ cp .env.example .env
 
 В файле `.env` задайте разные случайные значения для `SECRET_KEY` и
 `POSTGRES_PASSWORD`. Для генерации каждого подойдёт `openssl rand -hex 32`.
+Укажите часовой пояс сервера в `TIME_ZONE`. По умолчанию используется `Europe/Moscow`.
 Не добавляйте `.env` в Git. При занятом порте 9000 измените `KITTYGRAM_PORT`.
 
 ```bash

@@ -46,6 +46,15 @@ jobs:
       - run: cmp .github/workflows/main.yml kittygram_workflow.yml
       - run: cp .env.example .env && docker compose config -q && docker compose -f docker-compose.production.yml config -q
 
+      - name: Check production image names
+        run: |
+          for service in backend frontend gateway; do
+            expected="staypog/kittygram_$service:latest"
+            actual=$(docker compose -f docker-compose.production.yml config --format json |
+              jq -r --arg service "$service" '.services[$service].image')
+            test "$actual" = "$expected"
+          done
+
   frontend:
     runs-on: ubuntu-latest
     defaults:
